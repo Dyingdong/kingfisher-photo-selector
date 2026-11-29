@@ -59,6 +59,28 @@ enum AFReader {
         return nil
     }
 
+    static func embeddedJPEGPreviews(_ url: URL) -> [Data] {
+        guard let exe = exiftoolURL(), let perl = executablePath("perl"),
+              let stage = stageExiftool(exe) else { return [] }
+        let tags = ["JpgFromRaw", "PreviewImage"]
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: perl)
+        task.arguments = [stage.script, "-j", "-b"] + tags.map { "-" + $0 } + [url.path]
+        let output = Pipe()
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        do { try task.run() } catch { return [] }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0,
+              let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
+              let row = rows.first else { return [] }
+        return tags.compactMap { tag in
+            guard let item = row[tag] as? String, item.hasPrefix("base64:") else { return nil }
+            return Data(base64Encoded: String(item.dropFirst("base64:".count)))
+        }
+    }
+
     static func read(_ url: URL) -> AFInfo? {
         readBatch([url])[url.path]
     }

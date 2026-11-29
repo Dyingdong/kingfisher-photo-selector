@@ -1,10 +1,10 @@
 import Foundation
 import ImageIO
 
-struct ComparisonGroup: Identifiable {
-    let name: String
+struct ComparisonGroup: Identifiable, Codable {
+    let id: String
     let photos: [URL]
-    var id: String { name }
+    let dates: [URL: Date]
 }
 
 enum BurstIndex {
@@ -18,32 +18,56 @@ enum BurstIndex {
         let sequence: Int?
     }
 
+    struct FileStamp: Codable, Equatable {
+        let modified: Date?
+        let bytes: Int?
+    }
+
+    struct Snapshot: Codable {
+        let files: [URL: FileStamp]
+        let groups: [ComparisonGroup]
+    }
+
     static func scan(_ directory: URL) throws -> [ComparisonGroup] {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
+        try scanSnapshot(directory).groups
+    }
+
+    static func scanSnapshot(_ directory: URL, cached: Snapshot? = nil) throws -> Snapshot {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey]
         var readError: Error?
-        let files = FileManager.default.enumerator(
+        let enumerator = FileManager.default.enumerator(
             at: directory, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
         ) { _, error in
             readError = error
             return false
         }
+        guard let enumerator else { throw CocoaError(.fileReadUnknown) }
+        var files: [URL: FileStamp] = [:]
+        for case let url as URL in enumerator {
+            try Task.checkCancellation()
+            guard MetadataWriter.isRAW(url) else { continue }
+            let values = try url.resourceValues(forKeys: keys)
+            guard values.isRegularFile == true else { continue }
+            files[url] = FileStamp(modified: values.contentModificationDate, bytes: values.fileSize)
+        }
+        if let readError { throw readError }
+        if let cached, cached.files == files {
+            let members = cached.groups.flatMap(\.photos)
+            if members.count == files.count, Set(members) == Set(files.keys),
+               Set(cached.groups.map(\.id)).count == cached.groups.count,
+               cached.groups.allSatisfy({ !$0.photos.isEmpty }) {
+                return cached
+            }
+        }
         let parser = DateFormatter()
         parser.locale = Locale(identifier: "en_US_POSIX")
         parser.timeZone = TimeZone(secondsFromGMT: 0)
         parser.dateFormat = "yyyy:MM:dd HH:mm:ss"
-        var frames: [Frame] = []
-        if let files {
-            for case let url as URL in files {
-                try Task.checkCancellation()
-                guard MetadataWriter.isRAW(url) else { continue }
-                let values = try url.resourceValues(forKeys: keys)
-                guard values.isRegularFile == true else { continue }
-                frames.append(frame(url, modified: values.contentModificationDate, parser: parser))
-            }
+        let frames = try files.map { url, stamp in
+            try Task.checkCancellation()
+            return frame(url, modified: stamp.modified, parser: parser)
         }
-        if let readError { throw readError }
-        guard files != nil else { throw CocoaError(.fileReadUnknown) }
-        return groups(frames)
+        return Snapshot(files: files, groups: groups(frames))
     }
 
     private static func frame(_ url: URL, modified: Date?, parser: DateFormatter) -> Frame {
@@ -112,12 +136,10 @@ enum BurstIndex {
             }
             if sequence.count > 1 { bursts.append(sequence) } else { singles.append(contentsOf: sequence) }
         }
-        var groups = bursts.sorted { $0[0] < $1[0] }.enumerated().map { index, burst in
-            ComparisonGroup(name: String(format: "连拍 %02d", index + 1), photos: burst.map { sorted[$0].url })
+        return (bursts + singles.map { [$0] }).sorted { $0[0] < $1[0] }.map { indices in
+            let photos = indices.map { sorted[$0].url }
+            let dates = Dictionary(uniqueKeysWithValues: indices.map { (sorted[$0].url, order(sorted[$0])) })
+            return ComparisonGroup(id: photos[0].path, photos: photos, dates: dates)
         }
-        if !singles.isEmpty {
-            groups.append(ComparisonGroup(name: "未分组", photos: singles.sorted().map { sorted[$0].url }))
-        }
-        return groups
     }
 }

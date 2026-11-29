@@ -3,7 +3,22 @@ import SwiftUI
 enum ComparisonKeyAction: Hashable, Codable {
     case group(Int), candidate(Int), rating(Int, Bool)
     case reject(Bool), trash(Bool), zoom(Int, Bool), pan(Int, Int, Int)
-    case selectAll, clearSelection, undo, pin
+    case selectAll, clearSelection, undo, pin, completeGroups, keep
+    case trashGroup, groupMenu, toggleFocus, mergeGroups
+
+    static let bridgeReject = ComparisonKey(51, "⌫", .option)
+
+    enum Section: String {
+        case daily, baseline, pan
+    }
+
+    var section: Section {
+        switch self {
+        case .pan: return .pan
+        case .rating(_, true), .reject(true), .trash(true), .zoom(_, true): return .baseline
+        default: return .daily
+        }
+    }
 
     static let defaults: [(ComparisonKeyAction, String, ComparisonKey)] = {
         typealias Row = (ComparisonKeyAction, String, ComparisonKey)
@@ -16,8 +31,14 @@ enum ComparisonKeyAction: Hashable, Codable {
             (.reject(true), "切换基准的放弃标记", .init(51, "⌫", .control)),
             (.trash(false), "删除选区／候选", .init(51, "⌫", .command)),
             (.trash(true), "删除基准", .init(51, "⌫", [.command, .control])),
+            (.trashGroup, "删除所选分组", .init(51, "⌫", [.command, .control, .shift])),
+            (.mergeGroups, "合并为对比分组", .init(5, "G", .command)),
+            (.groupMenu, "打开分组菜单", .init(15, "R", .command)),
+            (.toggleFocus, "显示或隐藏对焦点", .init(3, "F")),
+            (.keep, "切换选区／候选的保留标记", .init(40, "K")),
             (.pin, "设为基准", .init(11, "B")),
-            (.selectAll, "全选当前组", .init(0, "A", .command)),
+            (.completeGroups, "切换分组的已筛选标记", .init(16, "Y", .command)),
+            (.selectAll, "全选当前组未标保留的候选", .init(0, "A", .command)),
             (.clearSelection, "双图缩放复位并取消选区", .init(53, "Esc")),
             (.undo, "撤销", .init(6, "Z", .command))
         ]
@@ -106,21 +127,21 @@ struct ComparisonKeyEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("对比筛选快捷键").font(.headline)
-            Text("方向键始终可用。⌘ 点击增减选区，⇧ 点击或 ⇧ 左右键连选。")
+            Text("目录中按住 ⌘ 点击可增减分组，按住 ⇧ 点击可连续选组。")
+            Text("⌥⌫ 也可标记废弃。分组菜单支持 ↑／↓ 或 ⌃P／⌃N。")
             Text("预览双击放大、单击复位。⌥ 拖动同步平移，⌘ 拖框放大。")
             if let message { Text(message).foregroundStyle(.red) }
             ScrollView {
                 VStack(spacing: 4) {
-                    ForEach(Array(ComparisonKeyAction.defaults.enumerated()), id: \.offset) { _, row in
-                        HStack {
-                            Text(row.1)
-                            Spacer()
-                            Button(recording == row.0 ? "按下新组合…" : binding(row.0).display) {
-                                recording = row.0
-                                message = nil
-                            }
-                            .frame(minWidth: 96)
-                        }
+                    rows(in: .daily)
+                    DisclosureGroup("基准操作") {
+                        rows(in: .baseline)
+                    }
+                    DisclosureGroup("平移") {
+                        Text("WASD 移动候选，⌃＋WASD 移动基准，⌥＋WASD 同步移动双图。")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        rows(in: .pan)
                     }
                 }
             }
@@ -149,4 +170,19 @@ struct ComparisonKeyEditor: View {
             monitor = nil
         }
     }
+    private func rows(in section: ComparisonKeyAction.Section) -> some View {
+        ForEach(Array(ComparisonKeyAction.defaults.filter { $0.0.section == section }.enumerated()),
+                id: \.offset) { _, row in
+            HStack {
+                Text(row.1)
+                Spacer()
+                Button(recording == row.0 ? "按下新组合…" : binding(row.0).display) {
+                    recording = row.0
+                    message = nil
+                }
+                .frame(minWidth: 96)
+            }
+        }
+    }
+
 }
