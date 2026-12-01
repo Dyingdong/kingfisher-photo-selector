@@ -1,5 +1,27 @@
 import SwiftUI
 
+private enum ModifierKey: String, CaseIterable {
+    case command, control, option, shift
+
+    var symbol: String {
+        switch self {
+        case .command: return "⌘"
+        case .control: return "⌃"
+        case .option:  return "⌥"
+        case .shift:   return "⇧"
+        }
+    }
+    var flag: NSEvent.ModifierFlags {
+        switch self {
+        case .command: return .command
+        case .control: return .control
+        case .option:  return .option
+        case .shift:   return .shift
+        }
+    }
+}
+
+
 enum ComparisonKeyAction: Hashable, Codable {
     case group(Int), candidate(Int), rating(Int, Bool)
     case reject(Bool), trash(Bool), zoom(Int, Bool), pan(Int, Int, Int)

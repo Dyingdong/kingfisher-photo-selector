@@ -19,7 +19,7 @@ struct RatingTest {
     }
 
     static func main() throws {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("fs_rating_test")
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("kf-rating-" + UUID().uuidString)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let jpg = dir.appendingPathComponent("rating.jpg")
         try makeJPG(jpg)
@@ -46,8 +46,15 @@ struct RatingTest {
         print("rating:", sr.rating as Any, "rejected:", sr.isRejected)
         assert(sr.isRejected, "拒绝标记失败")
 
-        print("--- 保留其它字段：先写入质检说明 + 判定标签，再评分 ---")
-        _ = try MetadataWriter.apply(to: jpg, reason: "主体偏软", labelColor: "主体偏软", backupDir: backup)
+        let packet = """
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="主体偏软"/>
+          </rdf:RDF>
+        </x:xmpmeta>
+        """
+        let tagged = try MetadataWriter.injectXMP(into: Data(contentsOf: jpg), xmp: packet)
+        try tagged.write(to: jpg)
         _ = try MetadataWriter.setRating(to: jpg, rating: 5, backupDir: backup)
         let sm = MetadataWriter.snapshot(jpg)
         print("rating:", sm.rating as Any, "keywords:", sm.keywords, "label:", sm.label)

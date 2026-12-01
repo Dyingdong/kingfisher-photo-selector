@@ -3,48 +3,27 @@ import ImageIO
 import CoreImage
 import UniformTypeIdentifiers
 
-struct PhotoWorkspaces: View {
-    @EnvironmentObject private var store: Store
-    @StateObject private var comparison = ComparisonSession()
-    @State private var isComparing = KingfisherPhotoSelectorApp.pendingLoad == nil
+struct ComparisonHome: View {
+    @StateObject private var session = ComparisonSession()
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Label { Text("Kingfisher-PhotoSelector") } icon: { KingfisherMark().stroke(lineWidth: 1.4).frame(width: 21, height: 19).accessibilityHidden(true) }
-                    .font(.headline)
-                Spacer()
-                tab("照片筛选", active: !isComparing) {
-                    comparison.leaveGroup { isComparing = false }
+                Label {
+                    Text("Kingfisher-PhotoSelector")
+                } icon: {
+                    KingfisherMark().stroke(lineWidth: 1.4).frame(width: 21, height: 19)
+                        .accessibilityHidden(true)
                 }
-                tab("对比筛选", active: isComparing) { isComparing = true }
+                .font(.headline)
+                Spacer()
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .background(.bar)
             Divider()
-            if isComparing {
-                ComparisonWorkspace(session: comparison)
-            } else {
-                ContentView()
-            }
+            ComparisonWorkspace(session: session)
         }
-        // 照片筛选切到后台工作区时也要保存最近一次已编码的快照。
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            store.saveSessionOnExit()
-        }
-    }
-
-    private func tab(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .fontWeight(active ? .semibold : .regular)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(active ? Color.accentColor.opacity(0.20) : .clear, in: RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(active ? [.isSelected] : [])
     }
 }
 
@@ -1901,7 +1880,7 @@ private enum ComparisonRAWPreview {
             return rendered
         }
         // Keep the same fallback source at both display sizes.
-        guard let decoded = Analyzer.loadFullPreview(url, decodeImmediately: true) else { return nil }
+        guard let decoded = ComparisonImageIO.loadFullPreview(url, decodeImmediately: true) else { return nil }
         return render(CIImage(cgImage: decoded), maxSide: maxSide)
     }
 
@@ -1914,6 +1893,32 @@ private enum ComparisonRAWPreview {
     }
 }
 
+private enum ComparisonImageIO {
+    static func loadFullPreview(_ url: URL, decodeImmediately: Bool = false) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let pw = (props?[kCGImagePropertyPixelWidth] as? Int) ?? 0
+        let ph = (props?[kCGImagePropertyPixelHeight] as? Int) ?? 0
+        let maxSide = max(pw, ph, 1200)
+        var opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        if decodeImmediately { opts[kCGImageSourceShouldCacheImmediately] = true }
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+
+    static func thumbnail(_ source: CGImageSource, maxSide: Int) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
 private enum ComparisonFittedCache {
     // The version isolates this color pipeline from older previews.
     private static var root: URL {
@@ -1921,8 +1926,14 @@ private enum ComparisonFittedCache {
             .appendingPathComponent("Kingfisher-PhotoSelector/ComparisonEmbedded-v2", isDirectory: true)
     }
 
+    static func folderHash(_ folder: URL) -> String {
+        var h: UInt64 = 1469598103934665603
+        for b in folder.standardizedFileURL.path.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return String(h, radix: 36)
+    }
+
     static func file(for url: URL, stamp: String) -> URL {
-        let folder = root.appendingPathComponent(MidPreviewCache.folderHash(url.deletingLastPathComponent()),
+        let folder = root.appendingPathComponent(ComparisonFittedCache.folderHash(url.deletingLastPathComponent()),
                                                  isDirectory: true)
         return folder.appendingPathComponent("\(url.lastPathComponent)-\(stamp.replacingOccurrences(of: "\u{0}", with: "-")).png")
     }
@@ -2032,7 +2043,7 @@ private actor ComparisonDecoder {
                 kCGImageSourceThumbnailMaxPixelSize: maxSide
             ]
             image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-                ?? Analyzer.thumbnail(source, maxSide: maxSide)
+                ?? ComparisonImageIO.thumbnail(source, maxSide: maxSide)
         } else {
             let embedded = ComparisonEmbeddedPreview.render(url, stamp: stamp, maxSide: maxSide)
             image = embedded ?? ComparisonRAWPreview.render(url, maxSide: maxSide)
@@ -2493,5 +2504,52 @@ private struct KingfisherMark: Shape {
         let eye = point(0.65, 0.65)
         path.addEllipse(in: CGRect(x: eye.x, y: eye.y, width: 1.5, height: 1.5))
         return path
+    }
+}
+
+struct ScrollWheelBridge: NSViewRepresentable {
+    /// 回调传滚动量与鼠标位置（容器左上原点坐标，和 DragGesture 的 location 一致）。
+    var onScroll: (CGFloat, CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let v = ScrollWheelNSView()
+        v.coordinator = context.coordinator
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        guard let v = nsView as? ScrollWheelNSView else { return }
+        v.coordinator?.onScroll = onScroll
+    }
+    final class Coordinator { var onScroll: ((CGFloat, CGPoint) -> Void)? }
+
+    final class ScrollWheelNSView: NSView {
+        weak var coordinator: Coordinator?
+        private var monitor: Any?
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); install() }
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { remove() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private func install() {
+            guard monitor == nil, window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
+                guard let self, let win = self.window, e.window === win else { return e }
+                // 用桥接视图自身的 bounds 判断：它铺满预览区，范围严格等于 GeometryReader，
+                // 不会误吞分隔条/信息区的事件；坐标转成左上原点后与 fitW/fitH 同一基准。
+                let p = self.convert(e.locationInWindow, from: nil)
+                guard self.bounds.width > 0, self.bounds.contains(p) else { return e }
+                let topLeft = CGPoint(x: p.x, y: self.bounds.height - p.y)
+                self.coordinator?.onScroll?(e.scrollingDeltaY, topLeft)
+                return nil
+            }
+        }
+        private func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+        deinit { remove() }
     }
 }
